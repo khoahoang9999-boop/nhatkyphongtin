@@ -1,0 +1,8 @@
+{
+  "name": "Nhật Ký Sử Dụng Phòng Tin Học",
+  "description": "Hệ thống quản lý và tự động xuất Sổ nhật ký sử dụng phòng học bộ môn Tin học từ Lịch báo giảng và Phân phối chương trình",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
