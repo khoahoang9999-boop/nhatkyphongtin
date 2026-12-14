@@ -1,7 +1,7 @@
 import React from 'react';
 import type { User } from 'firebase/auth';
 import { RoomConfig, SchoolAuthSession } from '../types';
-import { Monitor, Settings, Building2, LogIn, Shield, UserCheck, Cloud } from 'lucide-react';
+import { Settings, Building2, LogIn, Shield, UserCheck, Cloud } from 'lucide-react';
 
 interface HeaderProps {
   config: RoomConfig;
@@ -28,9 +28,12 @@ export const Header: React.FC<HeaderProps> = ({
         
         {/* Branding & App Title */}
         <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-xs shrink-0">
-            <Monitor className="w-5 h-5" />
-          </div>
+          <img
+            src="/icon-192.png"
+            alt="Nhật Ký Sử Dụng Phòng Tin Học"
+            referrerPolicy="no-referrer"
+            className="w-10 h-10 rounded-xl shadow-xs shrink-0 object-cover"
+          />
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">

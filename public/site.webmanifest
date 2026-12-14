@@ -1,0 +1,23 @@
+{
+  "name": "Nhật Ký Sử Dụng Phòng Tin Học",
+  "short_name": "Nhật Ký Tin Học",
+  "description": "Hệ thống quản lý và tự động xuất Sổ nhật ký sử dụng phòng học bộ môn Tin học",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
