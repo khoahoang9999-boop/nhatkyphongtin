@@ -569,6 +569,47 @@ export function clearLastSchoolMeta(): void {
   }
 }
 
+const REMEMBERED_LOGIN_KEY = 'tin_hoc_remembered_login_v1';
+
+export interface RememberedLoginPrefs {
+  rememberMe: boolean;
+  username: string;
+  schoolCode: string;
+}
+
+export function saveRememberedLoginPrefs(prefs: RememberedLoginPrefs): void {
+  try {
+    localStorage.setItem(REMEMBERED_LOGIN_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadRememberedLoginPrefs(): RememberedLoginPrefs {
+  try {
+    const raw = localStorage.getItem(REMEMBERED_LOGIN_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        rememberMe: parsed?.rememberMe !== false,
+        username: String(parsed?.username || ''),
+        schoolCode: String(parsed?.schoolCode || ''),
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return { rememberMe: true, username: '', schoolCode: '' };
+}
+
+export function clearRememberedLoginPrefs(): void {
+  try {
+    localStorage.removeItem(REMEMBERED_LOGIN_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 // Mirror current school/local workspace state into localStorage so reloads or AI Studio rebuilds never revert saved edits
 export function mirrorWorkspaceStateToLocal(state: {
   roomConfig?: RoomConfig;

@@ -78,10 +78,14 @@ export const Header: React.FC<HeaderProps> = ({
           {firebaseUser && (
             <span
               className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200"
-              title={`Firebase Cloud đang kết nối (${firebaseUser.email || 'Google'})`}
+              title={
+                firebaseUser.email
+                  ? `Firebase Cloud đang kết nối (${firebaseUser.email})`
+                  : 'Đang dùng chung kết nối Firebase của nhà trường (không cần tài khoản Google cá nhân)'
+              }
             >
               <Cloud className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Firebase ✓</span>
+              <span>{firebaseUser.isAnonymous ? 'Firebase Trường ✓' : 'Firebase ✓'}</span>
             </span>
           )}
 

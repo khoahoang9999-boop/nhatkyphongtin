@@ -1,6 +1,10 @@
 import {
   User,
+  browserLocalPersistence,
+  browserSessionPersistence,
   onAuthStateChanged,
+  setPersistence,
+  signInAnonymously,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -250,13 +254,28 @@ function formatTimestampIso(ts: any): string {
   return new Date().toISOString();
 }
 
+function isCloudAuthenticatedUser(user: User | null | undefined): user is User {
+  return Boolean(user && (user.emailVerified || user.isAnonymous));
+}
+
+function requireCloudUser(): User {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Kết nối Firebase Cloud chưa sẵn sàng. Vui lòng đăng nhập lại để tiếp tục.');
+  }
+  if (!user.emailVerified && !user.isAnonymous) {
+    throw new Error('Phiên kết nối Firebase chưa được xác minh.');
+  }
+  return user;
+}
+
 function requireVerifiedUser(): User {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Kết nối Firebase Cloud chưa sẵn sàng. Vui lòng bấm Kết nối Firebase để tiếp tục.');
+    throw new Error('Kết nối Firebase Cloud chưa sẵn sàng. Vui lòng đăng nhập tài khoản Quản trị trường để tiếp tục.');
   }
   if (!user.emailVerified) {
-    throw new Error('Tài khoản Firebase kết nối chưa xác minh email.');
+    throw new Error('Thao tác này yêu cầu tài khoản Quản trị nhà trường đã đăng nhập Google Firebase.');
   }
   return user;
 }
@@ -264,6 +283,14 @@ function requireVerifiedUser(): User {
 // ==========================================
 // Layer 1: Persistent Firebase Cloud Connection
 // ==========================================
+
+export async function applyRememberMePersistence(rememberMe = true): Promise<void> {
+  try {
+    await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
+  } catch {
+    // Ignore if browser restricts persistence switching
+  }
+}
 
 export function getCurrentFirebaseUser(): User | null {
   return auth.currentUser;
@@ -279,11 +306,11 @@ export async function signInWithGoogle(): Promise<User> {
 }
 
 /**
- * Ensures Firebase Cloud Auth is connected by default.
+ * Ensures Firebase Cloud Auth is connected via the Admin's Google account.
  * If already connected via persistent browser session, returns immediately with no popup.
- * Otherwise opens Google Sign-In once inside the user's click gesture.
  */
-export async function ensureFirebaseConnected(): Promise<User> {
+export async function ensureFirebaseConnected(rememberMe = true): Promise<User> {
+  await applyRememberMePersistence(rememberMe);
   const current = auth.currentUser;
   if (current && current.emailVerified) {
     return current;
@@ -307,13 +334,38 @@ export async function ensureFirebaseConnected(): Promise<User> {
 }
 
 /**
+ * Connects Teacher accounts to the school's shared Firebase project WITHOUT requiring
+ * a personal Google/Firebase login. Reuses existing Admin Google session on the device if present,
+ * or opens a silent anonymous session scoped by Admin-issued username + password.
+ */
+export async function ensureSharedFirebaseSession(rememberMe = true): Promise<User> {
+  await applyRememberMePersistence(rememberMe);
+  const current = auth.currentUser;
+  if (current && (current.emailVerified || current.isAnonymous)) {
+    return current;
+  }
+  try {
+    const result = await signInAnonymously(auth);
+    return result.user;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+      throw new Error(
+        'Quản trị trường cần bật mục "Anonymous" (Ẩn danh) 1 lần trong Firebase Console → Authentication → Sign-in method → Anonymous để Giáo viên đăng nhập không cần tài khoản Google cá nhân.'
+      );
+    }
+    throw err;
+  }
+}
+
+/**
  * Logs out ONLY from the active School Admin / Teacher app account.
  * Firebase Cloud connection remains signed in by default so teachers/admins
  * can immediately switch accounts or log back in seamlessly.
  */
 export async function logoutSchoolWorkspace(): Promise<void> {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!isCloudAuthenticatedUser(user)) return;
   try {
     await deleteDoc(doc(db, 'userLinks', user.uid));
   } catch {
@@ -728,11 +780,34 @@ async function loadFullSchoolWorkspace(
     role: myMember.role === 'admin' && hint?.role ? hint.role : myMember.role,
   };
 
+  const deduplicateSchoolMembers = (list: SchoolMember[]): SchoolMember[] => {
+    // Prefer authoritative appAccounts records (acc_*) over UID-based session bindings
+    const sorted = [...list].sort((a, b) => {
+      const aIsAcc = a.id.startsWith('acc_') ? 0 : 1;
+      const bIsAcc = b.id.startsWith('acc_') ? 0 : 1;
+      return aIsAcc - bIsAcc;
+    });
+    const out: SchoolMember[] = [];
+    const seenIds = new Set<string>();
+    const seenUsernames = new Set<string>();
+    for (const item of sorted) {
+      const unameKey = normalizeUsernameKey(item.username || '');
+      if (seenIds.has(item.id)) continue;
+      if (unameKey && seenUsernames.has(unameKey)) continue;
+      seenIds.add(item.id);
+      if (unameKey) seenUsernames.add(unameKey);
+      out.push(item);
+    }
+    return out;
+  };
+
   let membersList: SchoolMember[] = [];
   if (myMember.role === 'admin') {
     const accountsPath = `schools/${schoolId}/appAccounts`;
     let appAccounts: SchoolMember[] = [];
     const claimedUids = new Set<string>();
+    const appUsernames = new Set<string>();
+    const appTeacherIds = new Set<string>();
     try {
       const accountsSnap = await getDocs(
         query(collection(db, 'schools', schoolId, 'appAccounts'), where('schoolId', '==', schoolId), limit(200))
@@ -740,26 +815,39 @@ async function loadFullSchoolWorkspace(
       appAccounts = accountsSnap.docs.map((d) => {
         const data = d.data();
         if (data?.claimedByUid) claimedUids.add(String(data.claimedByUid));
-        return mapAppAccountDoc(d.id, data);
+        const mapped = mapAppAccountDoc(d.id, data);
+        const uKey = normalizeUsernameKey(mapped.username);
+        if (uKey) appUsernames.add(uKey);
+        if (mapped.linkedTeacherId) appTeacherIds.add(mapped.linkedTeacherId);
+        return mapped;
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, accountsPath);
     }
 
-    // Merge any legacy Firebase-only member records that don't have an appAccount yet
+    // Merge any genuine legacy Firebase-only member records that don't have an appAccount yet
     let legacyMembers: SchoolMember[] = [];
     try {
       const membersSnap = await getDocs(
         query(collection(db, 'schools', schoolId, 'members'), limit(200))
       );
       legacyMembers = membersSnap.docs
-        .filter((d) => !claimedUids.has(d.id))
+        .filter((d) => {
+          if (claimedUids.has(d.id)) return false;
+          const data = d.data();
+          if (data?.credentialKeyUsed) return false;
+          const uKey = normalizeUsernameKey(String(data?.username || ''));
+          if (uKey && appUsernames.has(uKey)) return false;
+          const tid = String(data?.linkedTeacherId || '').trim();
+          if (tid && appTeacherIds.has(tid)) return false;
+          return true;
+        })
         .map((d) => mapMemberDoc(d.id, d.data()));
     } catch {
       legacyMembers = [];
     }
 
-    membersList = [...appAccounts, ...legacyMembers];
+    membersList = deduplicateSchoolMembers([...appAccounts, ...legacyMembers]);
 
     // Keep secret-free staffAccounts directory synchronized so teachers always see the exact Admin account list
     void backfillStaffAccountsDirectory(schoolId, membersList);
@@ -801,7 +889,9 @@ async function loadFullSchoolWorkspace(
       const staffSnap = await getDocs(
         query(collection(db, 'schools', schoolId, 'staffAccounts'), where('schoolId', '==', schoolId), limit(200))
       );
-      membersList = staffSnap.docs.map((d) => mapAppAccountDoc(d.id, d.data()));
+      membersList = deduplicateSchoolMembers(
+        staffSnap.docs.map((d) => mapAppAccountDoc(d.id, d.data()))
+      );
     } catch {
       membersList = [];
     }
@@ -814,15 +904,30 @@ async function loadFullSchoolWorkspace(
           getDocs(query(collection(db, 'schools', schoolId, 'members'), limit(200))),
         ]);
         const claimedUids = new Set<string>();
+        const appUsernames = new Set<string>();
+        const appTeacherIds = new Set<string>();
         const appAccounts = accountsSnap.docs.map((d) => {
           const data = d.data();
           if (data?.claimedByUid) claimedUids.add(String(data.claimedByUid));
-          return mapAppAccountDoc(d.id, data);
+          const mapped = mapAppAccountDoc(d.id, data);
+          const uKey = normalizeUsernameKey(mapped.username);
+          if (uKey) appUsernames.add(uKey);
+          if (mapped.linkedTeacherId) appTeacherIds.add(mapped.linkedTeacherId);
+          return mapped;
         });
         const legacyMembers = membersSnap.docs
-          .filter((d) => !claimedUids.has(d.id))
+          .filter((d) => {
+            if (claimedUids.has(d.id)) return false;
+            const data = d.data();
+            if (data?.credentialKeyUsed) return false;
+            const uKey = normalizeUsernameKey(String(data?.username || ''));
+            if (uKey && appUsernames.has(uKey)) return false;
+            const tid = String(data?.linkedTeacherId || '').trim();
+            if (tid && appTeacherIds.has(tid)) return false;
+            return true;
+          })
           .map((d) => mapMemberDoc(d.id, d.data()));
-        membersList = [...appAccounts, ...legacyMembers];
+        membersList = deduplicateSchoolMembers([...appAccounts, ...legacyMembers]);
         if (membersList.length > 0) {
           void backfillStaffAccountsDirectory(schoolId, membersList);
         }
@@ -833,8 +938,12 @@ async function loadFullSchoolWorkspace(
 
     // Ensure teacher's own activeMember is always represented and synchronized
     if (activeMember.id) {
+      const activeUnameKey = normalizeUsernameKey(activeMember.username || '');
       const idx = membersList.findIndex(
-        (m) => m.id === activeMember.id || (activeMember.linkedTeacherId && m.linkedTeacherId === activeMember.linkedTeacherId)
+        (m) =>
+          m.id === activeMember.id ||
+          (activeUnameKey && normalizeUsernameKey(m.username || '') === activeUnameKey) ||
+          (activeMember.linkedTeacherId && m.linkedTeacherId === activeMember.linkedTeacherId)
       );
       if (idx >= 0) {
         activeMember = {
@@ -950,7 +1059,7 @@ export async function switchToOwnedSchool(schoolId: string): Promise<AuthRespons
 
 export async function restoreSchoolSession(explicitUser?: User | null): Promise<AuthResponsePayload | null> {
   const user = explicitUser ?? auth.currentUser;
-  if (!user || !user.emailVerified) return null;
+  if (!isCloudAuthenticatedUser(user)) return null;
 
   const linkPath = `userLinks/${user.uid}`;
   let linkSnap;
@@ -969,7 +1078,7 @@ export async function restoreSchoolSession(explicitUser?: User | null): Promise<
           accountId: String(linkData?.activeAccountId || ''),
           username: String(linkData?.activeUsername || ''),
           displayName: String(linkData?.displayName || ''),
-          role: linkData?.role === 'admin' ? 'admin' : 'teacher',
+          role: linkData?.role === 'admin' && user.emailVerified ? 'admin' : 'teacher',
           linkedTeacherId: String(linkData?.linkedTeacherId || ''),
         });
       } catch (err) {
@@ -989,8 +1098,10 @@ export async function loginSchoolWorkspace(params: {
   schoolCode?: string;
   username: string;
   password: string;
+  rememberMe?: boolean;
 }): Promise<AuthResponsePayload> {
-  const user = await ensureFirebaseConnected();
+  const rememberMe = params.rememberMe !== false;
+  let user = await ensureSharedFirebaseSession(rememberMe);
 
   const usernameKey = normalizeUsernameKey(params.username);
   const rawPassword = String(params.password || '');
@@ -1049,6 +1160,12 @@ export async function loginSchoolWorkspace(params: {
   const displayName = String(cred.displayName || usernameKey).slice(0, 120);
   const linkedTeacherId = String(cred.linkedTeacherId || '').slice(0, 128);
   const accountId = String(cred.accountId || '').slice(0, 128);
+
+  // Admin logins automatically connect/verify with the Admin's Google Firebase account;
+  // Teacher logins seamlessly share the school's Firebase connection without personal Google sign-in.
+  if (role === 'admin' && !user.emailVerified) {
+    user = await ensureFirebaseConnected(rememberMe);
+  }
 
   // 3. Bind active Firebase UID membership & userLinks pointer atomically
   const memberRef = doc(db, 'schools', schoolId, 'members', user.uid);
@@ -1137,9 +1254,10 @@ export async function registerSchoolWorkspace(params: {
   username: string;
   displayName: string;
   password: string;
+  rememberMe?: boolean;
   initialState?: Partial<SchoolWorkspaceState>;
 }): Promise<AuthResponsePayload> {
-  const user = await ensureFirebaseConnected();
+  const user = await ensureFirebaseConnected(params.rememberMe !== false);
 
   const cleanSchoolName = String(params.schoolName || '').trim().slice(0, 160);
   const cleanDisplayName = String(params.displayName || user.displayName || 'Quản trị phòng máy').trim().slice(0, 120);
@@ -1432,8 +1550,9 @@ export async function joinSchoolWorkspace(params: {
   username: string;
   displayName: string;
   password: string;
+  rememberMe?: boolean;
 }): Promise<AuthResponsePayload> {
-  const user = await ensureFirebaseConnected();
+  const user = await ensureSharedFirebaseSession(params.rememberMe !== false);
   const cleanJoinCode = String(params.joinCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   const cleanDisplayName = String(params.displayName || user.displayName || 'Giáo viên').trim().slice(0, 120);
   const rawUsername = String(params.username || '').trim().slice(0, 160);
@@ -1788,7 +1907,7 @@ export async function fetchSchoolWorkspaceState(schoolId: string): Promise<{
   sessionUpdate: Partial<SchoolAuthSession>;
   state: SchoolWorkspaceState;
 }> {
-  const user = requireVerifiedUser();
+  const user = requireCloudUser();
   const loaded = await loadFullSchoolWorkspace(schoolId, user);
   return {
     sessionUpdate: {
@@ -1807,7 +1926,7 @@ export async function pushSchoolWorkspaceState(
   schoolId: string,
   state: SchoolWorkspaceState
 ): Promise<{ version: number; updatedAt: string; schoolName: string; state: SchoolWorkspaceState }> {
-  const user = requireVerifiedUser();
+  const user = requireCloudUser();
   const schoolRef = doc(db, 'schools', schoolId);
 
   let schoolSnap;
@@ -2458,7 +2577,7 @@ export async function updateOwnTeacherProfile(
     email?: string;
   }
 ): Promise<MemberMutationResult> {
-  const user = requireVerifiedUser();
+  const user = requireCloudUser();
   const cleanDisplayName = String(updates.displayName || '').trim().slice(0, 120);
   if (!cleanDisplayName) {
     throw new Error('Họ và tên giáo viên không được để trống.');
@@ -3339,7 +3458,7 @@ export async function updateAccountAvatar(params: {
   isUpdatingSelf?: boolean;
   avatarUrl: string | null;
 }): Promise<MemberMutationResult> {
-  const user = requireVerifiedUser();
+  const user = requireCloudUser();
   const { schoolId } = params;
   const cleanAvatar = sanitizeAvatarForCloud(params.avatarUrl);
   if (params.avatarUrl && !cleanAvatar) {

@@ -19,6 +19,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isCloudUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'anonymous'
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -65,13 +72,13 @@ service cloud.firestore {
     }
 
     function isSchoolMember(schoolId) {
-      return isVerified() &&
+      return isCloudUser() &&
         exists(memberPath(schoolId, request.auth.uid)) &&
         get(memberPath(schoolId, request.auth.uid)).data.status == 'active';
     }
 
     function isSchoolMemberAfter(schoolId) {
-      return isVerified() &&
+      return isCloudUser() &&
         existsAfter(memberPath(schoolId, request.auth.uid)) &&
         getAfter(memberPath(schoolId, request.auth.uid)).data.status == 'active';
     }
@@ -381,10 +388,10 @@ service cloud.firestore {
 
     // 2. User-to-School Pointer (strictly owner-isolated)
     match /userLinks/{uid} {
-      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isSystemAdmin());
+      allow get: if isCloudUser() && isValidId(uid) && (request.auth.uid == uid || isSystemAdmin());
       allow list: if false;
 
-      allow create: if isVerified() &&
+      allow create: if isCloudUser() &&
         isValidId(uid) &&
         isValidUserLink(incoming(), uid) &&
         request.auth.uid == uid &&
@@ -393,7 +400,7 @@ service cloud.firestore {
         existsAfter(memberPath(incoming().schoolId, uid)) &&
         getAfter(memberPath(incoming().schoolId, uid)).data.role == incoming().role;
 
-      allow update: if isVerified() &&
+      allow update: if isCloudUser() &&
         isValidId(uid) &&
         isValidUserLink(incoming(), uid) &&
         incoming().uid == existing().uid &&
@@ -412,15 +419,15 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isSystemAdmin());
+      allow delete: if isCloudUser() && isValidId(uid) && (request.auth.uid == uid || isSystemAdmin());
     }
 
     // 3. Per-Username PBKDF2 Salt Lookup (get-only by exact usernameKey; zero PII; list denied)
     match /accountSalts/{usernameKey} {
-      allow get: if isVerified() && isValidUsernameKey(usernameKey);
+      allow get: if isCloudUser() && isValidUsernameKey(usernameKey);
       allow list: if false;
 
-      allow create: if isVerified() &&
+      allow create: if isCloudUser() &&
         isValidUsernameKey(usernameKey) &&
         isValidAccountSalt(incoming(), usernameKey) &&
         incoming().ownerUid == request.auth.uid &&
@@ -450,10 +457,10 @@ service cloud.firestore {
 
     // 4. Cryptographically Keyed Credential Lookup (get-only by 64-hex derived key; list denied)
     match /accountCredentials/{credentialKey} {
-      allow get: if isVerified() && isValidCredentialKey(credentialKey);
+      allow get: if isCloudUser() && isValidCredentialKey(credentialKey);
       allow list: if false;
 
-      allow create: if isVerified() &&
+      allow create: if isCloudUser() &&
         isValidCredentialKey(credentialKey) &&
         isValidAccountCredential(incoming(), credentialKey) &&
         incoming().ownerUid == request.auth.uid &&
@@ -491,7 +498,7 @@ service cloud.firestore {
 
     // 5. School Invite Code Lookup (get-only by exact secret joinCode; zero PII; list denied)
     match /schoolInvites/{joinCode} {
-      allow get: if isVerified() && isValidJoinCode(joinCode);
+      allow get: if isCloudUser() && isValidJoinCode(joinCode);
       allow list: if false;
 
       allow create: if isVerified() &&
@@ -526,7 +533,7 @@ service cloud.firestore {
 
     // 6. School Workspace Root
     match /schools/{schoolId} {
-      allow get: if isVerified() && isValidSchoolId(schoolId) && (isSystemAdmin() || isSchoolMember(schoolId));
+      allow get: if isCloudUser() && isValidSchoolId(schoolId) && (isSystemAdmin() || isSchoolMember(schoolId));
       allow list: if isVerified() && (isSystemAdmin() || resource.data.ownerUid == request.auth.uid);
 
       allow create: if isVerified() &&
@@ -538,7 +545,7 @@ service cloud.firestore {
         existsAfter(memberPath(schoolId, request.auth.uid)) &&
         getAfter(memberPath(schoolId, request.auth.uid)).data.role == 'admin';
 
-      allow update: if isVerified() &&
+      allow update: if isCloudUser() &&
         isValidSchoolId(schoolId) &&
         isValidSchool(incoming(), schoolId) &&
         incoming().schoolId == existing().schoolId &&
@@ -561,16 +568,16 @@ service cloud.firestore {
 
       // 7. School Members Subcollection (Firebase UID RBAC Binding)
       match /members/{memberUid} {
-        allow get: if isVerified() &&
+        allow get: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(memberUid) &&
           (isSystemAdmin() || request.auth.uid == memberUid || isSchoolAdmin(schoolId));
 
-        allow list: if isVerified() &&
+        allow list: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           (isSystemAdmin() || isSchoolAdmin(schoolId) || resource.data.uid == request.auth.uid);
 
-        allow create: if isVerified() &&
+        allow create: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(memberUid) &&
           isValidMember(incoming(), schoolId, memberUid) &&
@@ -598,11 +605,12 @@ service cloud.firestore {
               request.auth.uid == memberUid &&
               incoming().status == 'active' &&
               'credentialKeyUsed' in incoming() &&
-              isValidActiveCredentialClaim(schoolId, incoming().role, incoming().credentialKeyUsed)
+              isValidActiveCredentialClaim(schoolId, incoming().role, incoming().credentialKeyUsed) &&
+              (incoming().role == 'teacher' || isVerified())
             )
           );
 
-        allow update: if isVerified() &&
+        allow update: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(memberUid) &&
           isValidMember(incoming(), schoolId, memberUid) &&
@@ -632,6 +640,7 @@ service cloud.firestore {
               incoming().status == 'active' &&
               'credentialKeyUsed' in incoming() &&
               isValidActiveCredentialClaim(schoolId, incoming().role, incoming().credentialKeyUsed) &&
+              (incoming().role == 'teacher' || isVerified()) &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'role', 'displayName', 'username', 'linkedTeacherId',
                 'status', 'credentialKeyUsed', 'updatedAt'
@@ -647,7 +656,7 @@ service cloud.firestore {
 
       // 8. School App Accounts Subcollection (School Admin & Teacher Username/Password Accounts)
       match /appAccounts/{accountId} {
-        allow get: if isVerified() &&
+        allow get: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(accountId) &&
           (
@@ -666,7 +675,7 @@ service cloud.firestore {
           isValidSchoolId(schoolId) &&
           (isSystemAdmin() || (isSchoolAdmin(schoolId) && resource.data.schoolId == schoolId));
 
-        allow create: if isVerified() &&
+        allow create: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(accountId) &&
           isValidSchoolAppAccount(incoming(), schoolId, accountId) &&
@@ -712,16 +721,16 @@ service cloud.firestore {
 
       // 8b. Secret-Free Synchronized Staff Accounts Directory (Readable by all active school members; zero secrets)
       match /staffAccounts/{accountId} {
-        allow get: if isVerified() &&
+        allow get: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(accountId) &&
           (isSystemAdmin() || isSchoolMember(schoolId));
 
-        allow list: if isVerified() &&
+        allow list: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           (isSystemAdmin() || (isSchoolMember(schoolId) && resource.data.schoolId == schoolId));
 
-        allow create: if isVerified() &&
+        allow create: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(accountId) &&
           isValidStaffAccount(incoming(), schoolId, accountId) &&
@@ -738,7 +747,7 @@ service cloud.firestore {
             )
           );
 
-        allow update: if isVerified() &&
+        allow update: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(accountId) &&
           isValidStaffAccount(incoming(), schoolId, accountId) &&
@@ -773,16 +782,16 @@ service cloud.firestore {
 
       // 9. Teachers Roster Subcollection (LBG Schedules & Digital Signatures)
       match /teachers/{teacherId} {
-        allow get: if isVerified() &&
+        allow get: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(teacherId) &&
           (isSystemAdmin() || isSchoolMember(schoolId));
 
-        allow list: if isVerified() &&
+        allow list: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           (isSystemAdmin() || (isSchoolMember(schoolId) && resource.data.schoolId == schoolId));
 
-        allow create: if isVerified() &&
+        allow create: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(teacherId) &&
           isValidTeacher(incoming(), schoolId, teacherId) &&
@@ -795,7 +804,7 @@ service cloud.firestore {
             (isSchoolMemberAfter(schoolId) && incoming().ownerUid == request.auth.uid)
           );
 
-        allow update: if isVerified() &&
+        allow update: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(teacherId) &&
           isValidTeacher(incoming(), schoolId, teacherId) &&
@@ -830,12 +839,12 @@ service cloud.firestore {
 
       // 10. Shared PPCT Curriculum Subcollection (Admin-writable, Member-readable)
       match /ppct/{chunkId} {
-        allow get: if isVerified() &&
+        allow get: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(chunkId) &&
           (isSystemAdmin() || isSchoolMember(schoolId));
 
-        allow list: if isVerified() &&
+        allow list: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           (isSystemAdmin() || (isSchoolMember(schoolId) && resource.data.schoolId == schoolId));
 
@@ -871,16 +880,16 @@ service cloud.firestore {
 
       // 11. Per-Teacher Diary Logbook Subcollection (Strict Per-Teacher Ownership)
       match /teacherDiaries/{teacherId} {
-        allow get: if isVerified() &&
+        allow get: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(teacherId) &&
           (isSystemAdmin() || isSchoolMember(schoolId));
 
-        allow list: if isVerified() &&
+        allow list: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           (isSystemAdmin() || (isSchoolMember(schoolId) && resource.data.schoolId == schoolId));
 
-        allow create: if isVerified() &&
+        allow create: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(teacherId) &&
           isValidTeacherDiary(incoming(), schoolId, teacherId) &&
@@ -899,7 +908,7 @@ service cloud.firestore {
             )
           );
 
-        allow update: if isVerified() &&
+        allow update: if isCloudUser() &&
           isValidSchoolId(schoolId) &&
           isValidId(teacherId) &&
           isValidTeacherDiary(incoming(), schoolId, teacherId) &&

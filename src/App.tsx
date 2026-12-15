@@ -425,7 +425,7 @@ export default function App() {
         return;
       }
 
-      if (!user.emailVerified || manualAuthActionRef.current) return;
+      if ((!user.emailVerified && !user.isAnonymous) || manualAuthActionRef.current) return;
 
       restoreSchoolSession(user)
         .then((restored) => {

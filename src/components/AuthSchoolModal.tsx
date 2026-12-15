@@ -27,7 +27,12 @@ import {
   TeacherProfile,
   WorkspaceRole,
 } from '../types';
-import { compressAvatarImage } from '../utils/storage';
+import {
+  compressAvatarImage,
+  clearRememberedLoginPrefs,
+  loadRememberedLoginPrefs,
+  saveRememberedLoginPrefs,
+} from '../utils/storage';
 import {
   PendingFirebaseMigration,
   executeSyncOldToNewFirebase,
@@ -94,6 +99,7 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState<boolean>(() => loadRememberedLoginPrefs().rememberMe);
   const [showPassword, setShowPassword] = useState(false);
   const [migrateLocalData, setMigrateLocalData] = useState(true);
 
@@ -107,8 +113,14 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
     if (!schoolName && currentLocalState.roomConfig?.schoolName) {
       setSchoolName(currentLocalState.roomConfig.schoolName);
     }
-    if (firebaseUser && !session) {
-      if (!displayName && firebaseUser.displayName) {
+    if (!session) {
+      const prefs = loadRememberedLoginPrefs();
+      setRememberMe(prefs.rememberMe);
+      if (prefs.rememberMe) {
+        if (!username && prefs.username) setUsername(prefs.username);
+        if (!schoolCode && prefs.schoolCode) setSchoolCode(prefs.schoolCode);
+      }
+      if (firebaseUser && !displayName && firebaseUser.displayName) {
         setDisplayName(firebaseUser.displayName);
       }
     }
@@ -217,11 +229,22 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
     resetMessages();
     setIsSubmitting(true);
     try {
+      onBeginFirebaseSwitch?.();
       const payload = await loginSchoolWorkspace({
         schoolCode: schoolCode.trim() || undefined,
         username,
         password,
+        rememberMe,
       });
+      if (rememberMe) {
+        saveRememberedLoginPrefs({
+          rememberMe: true,
+          username: username.trim(),
+          schoolCode: schoolCode.trim() || payload.session.schoolId,
+        });
+      } else {
+        clearRememberedLoginPrefs();
+      }
       setPassword('');
       onAuthSuccess(payload.session, payload.state);
       showNotification(
@@ -242,6 +265,7 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
     resetMessages();
     setIsSubmitting(true);
     try {
+      onBeginFirebaseSwitch?.();
       const hasLocalData =
         currentLocalState.teachersRoster.length > 0 || currentLocalState.diaryEntries.length > 0;
       const payload = await registerSchoolWorkspace({
@@ -250,8 +274,18 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
         username,
         displayName: displayName || 'Phụ trách phòng máy',
         password,
+        rememberMe,
         initialState: hasLocalData && migrateLocalData ? currentLocalState : undefined,
       });
+      if (rememberMe) {
+        saveRememberedLoginPrefs({
+          rememberMe: true,
+          username: username.trim(),
+          schoolCode: payload.session.schoolId,
+        });
+      } else {
+        clearRememberedLoginPrefs();
+      }
       setPassword('');
       onAuthSuccess(payload.session, payload.state);
       showNotification(
@@ -270,12 +304,23 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
     resetMessages();
     setIsSubmitting(true);
     try {
+      onBeginFirebaseSwitch?.();
       const payload = await joinSchoolWorkspace({
         joinCode: joinCodeInput,
         username,
         displayName: displayName || 'Giáo viên Tin học',
         password,
+        rememberMe,
       });
+      if (rememberMe) {
+        saveRememberedLoginPrefs({
+          rememberMe: true,
+          username: username.trim(),
+          schoolCode: payload.session.schoolId,
+        });
+      } else {
+        clearRememberedLoginPrefs();
+      }
       setPassword('');
       onAuthSuccess(payload.session, payload.state);
       showNotification(
@@ -393,16 +438,20 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
               />
               {firebaseUser ? (
                 <div className="min-w-0">
-                  <span className="font-bold">Firebase Cloud: Đã kết nối mặc định</span>
+                  <span className="font-bold">
+                    {firebaseUser.email
+                      ? 'Firebase Cloud: Đã kết nối mặc định'
+                      : 'Firebase Nhà Trường: Đã kết nối dùng chung'}
+                  </span>
                   <span className="text-emerald-700 ml-1.5 text-[11px] break-all">
-                    ({firebaseUser.email})
+                    ({firebaseUser.email || 'Không cần Google/Firebase cá nhân'})
                   </span>
                 </div>
               ) : (
                 <div>
-                  <span className="font-bold">Firebase Cloud:</span>{' '}
+                  <span className="font-bold">Firebase Nhà Trường:</span>{' '}
                   <span className="text-blue-800">
-                    Tự động đăng nhập &amp; đồng bộ Firebase ngay khi đăng nhập Quản trị trường hoặc tạo trường mới
+                    Giáo viên chỉ cần nhập Tài khoản &amp; Mật khẩu được cấp (không cần đăng nhập Google/Firebase cá nhân)
                   </span>
                 </div>
               )}
@@ -492,9 +541,9 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
               {authTab === 'login' && (
                 <div className="space-y-4">
                   <form onSubmit={handleLogin} className="space-y-3.5 text-xs">
-                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-blue-900">
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-blue-900 leading-relaxed">
                       Đăng nhập bằng <strong>Tài khoản Quản trị nhà trường</strong> hoặc{' '}
-                      <strong>Tài khoản Giáo viên</strong> đã được cấp trong Tab 1 (Quản lý Nhân sự &amp; Cấp TK).
+                      <strong>Tài khoản Giáo viên</strong> đã được cấp trong Tab 1. Giáo viên dùng chung kết nối Firebase của nhà trường, <strong>không cần đăng nhập tài khoản Firebase/Google cá nhân</strong>.
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -508,7 +557,7 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
                           autoComplete="username"
                           value={username}
                           onChange={(e) => setUsername(e.target.value)}
-                          placeholder="VD: tanloan@123 hoặc ntmai.tanloan"
+                          placeholder="VD: tanloan@123 hoặc hvdkhoa"
                           className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-none"
                         />
                       </div>
@@ -549,13 +598,25 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
                       />
                     </div>
 
+                    <label className="flex items-center gap-2.5 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span className="font-semibold text-slate-700">
+                        Ghi nhớ đăng nhập trên máy tính này (tự động mở sổ khi truy cập lại)
+                      </span>
+                    </label>
+
                     <button
                       type="submit"
                       disabled={isSubmitting}
                       className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
                     >
                       <LogIn className="w-4 h-4" />
-                      <span>{isSubmitting ? 'Đang xác thực trên Firebase...' : 'Đăng nhập vào Sổ Trường'}</span>
+                      <span>{isSubmitting ? 'Đang kết nối & xác thực...' : 'Đăng nhập vào Sổ Trường'}</span>
                     </button>
                   </form>
                 </div>
@@ -679,7 +740,7 @@ export const AuthSchoolModal: React.FC<AuthSchoolModalProps> = ({
                 <form onSubmit={handleJoin} className="space-y-3.5 text-xs">
                   <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-indigo-900">
                     Nhập <strong>Mã mời tham gia</strong> do Quản trị nhà trường cung cấp để tự tạo{' '}
-                    <strong>Tài khoản Giáo viên</strong> tham gia vào sổ chung của trường. (Nếu Admin đã cấp sẵn Tên đăng nhập &amp; Mật khẩu cho bạn, hãy dùng tab <strong>Đăng nhập</strong>.)
+                    <strong>Tài khoản Giáo viên</strong> dùng chung Firebase của trường (không cần Google/Firebase cá nhân). (Nếu Admin đã cấp sẵn Tên đăng nhập &amp; Mật khẩu cho bạn, hãy dùng tab <strong>Đăng nhập</strong>.)
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

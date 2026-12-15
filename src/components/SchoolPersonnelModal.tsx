@@ -258,10 +258,21 @@ export const SchoolPersonnelModal: React.FC<SchoolPersonnelModalProps> = ({
   const personnelRows: PersonnelRow[] = useMemo(() => {
     const rows: PersonnelRow[] = [];
     const linkedTeacherIds = new Set<string>();
+    const seenUsernames = new Set<string>();
     const rosterById = new Map<string, TeacherProfile>();
     teachersRoster.forEach((t) => rosterById.set(t.id, t));
 
-    members.forEach((m) => {
+    const orderedMembers = [...members].sort((a, b) => {
+      const aAcc = a.id.startsWith('acc_') ? 0 : 1;
+      const bAcc = b.id.startsWith('acc_') ? 0 : 1;
+      return aAcc - bAcc;
+    });
+
+    orderedMembers.forEach((m) => {
+      const unameKey = stripVietnameseAccents(m.username || '').trim().toLowerCase();
+      if (unameKey && seenUsernames.has(unameKey)) return;
+      if (unameKey) seenUsernames.add(unameKey);
+
       let linked = m.linkedTeacherId ? rosterById.get(m.linkedTeacherId) || null : null;
       if (!linked && m.displayName) {
         const lower = m.displayName.trim().toLowerCase();
